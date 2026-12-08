@@ -24,10 +24,15 @@ import {
   chantVide,
   csvRehau,
   ligneCommande,
+  EP_CHANT,
+  largeurChant,
+  epaisseurDe,
   MARGE_DEFAUT,
   profilChant,
+  trouverArticles,
   URL_PANIER_REHAU,
   type ChantRef,
+  type EntreeCatalogue,
 } from "../../lib/decoupe/chants";
 
 /** 35 -> "35,0" et 21.015 -> "21,02 €", à la belge. */
@@ -91,6 +96,7 @@ export default function DecoupePage({ supabase, projects }: Props) {
 
   // Commande des chants chez REHAU
   const [chants, setChants] = useState<ChantRef[]>([]);
+  const [catalogue, setCatalogue] = useState<EntreeCatalogue[]>([]);
   const [commandeOuverte, setCommandeOuverte] = useState(false);
   const [plan, setPlan] = useState<{ matiere: string; panneaux: Panneau[]; tous: Panneau[]; horsFormat: Piece[]; nbNeufs: number } | null>(null);
   const [nouvelleChute, setNouvelleChute] = useState<Chute>({
@@ -98,11 +104,15 @@ export default function DecoupePage({ supabase, projects }: Props) {
   });
 
   async function rechargerBase() {
-    const [g, r, c, b] = await Promise.all([
+    const [g, r, c, b, k] = await Promise.all([
       supabase.from("decoupe_glossaire").select("cle, terme_source, terme_fr, garder_tel_quel"),
       supabase.from("decoupe_reglages").select("*"),
       supabase.from("decoupe_chutes").select("*").eq("disponible", true).order("materiau"),
       supabase.from("decoupe_chants").select("materiau, article, libelle, rouleau_m, marge_pct"),
+      supabase
+        .from("chants_catalogue")
+        .select("cle, fabricant, ref_panneau, decor_rehau, grainage, laque, ep_chant, largeurs, article, pro_stock")
+        .eq("ep_chant", EP_CHANT),
     ]);
     if (g.error || r.error || c.error) {
       setMessage(`Chargement : ${(g.error ?? r.error ?? c.error)!.message}`);
@@ -113,6 +123,7 @@ export default function DecoupePage({ supabase, projects }: Props) {
     setChutes((c.data ?? []) as Chute[]);
     // la table des chants est récente : si elle manque, on continue sans elle
     if (!b.error) setChants((b.data ?? []) as ChantRef[]);
+    if (!k.error) setCatalogue((k.data ?? []) as EntreeCatalogue[]);
   }
 
   useEffect(() => {
@@ -391,9 +402,27 @@ export default function DecoupePage({ supabase, projects }: Props) {
   }, [resultat, chutes, reglages]);
 
   // ── Commande des chants chez REHAU ──────────────────────────────
-  /** Référence de chant enregistrée pour un décor, ou une fiche vierge. */
+  /** Entrées du catalogue REHAU qui collent à ce décor. */
+  function candidatsPour(materiau: string): EntreeCatalogue[] {
+    return trouverArticles(materiau, catalogue);
+  }
+
+  /**
+   * Référence de chant pour un décor : celle que l'on a enregistrée, sinon
+   * celle du catalogue REHAU quand elle est sans ambiguïté.
+   */
   function chantPour(materiau: string): ChantRef {
-    return chants.find((c) => c.materiau === materiau) ?? chantVide(materiau);
+    const stocke = chants.find((c) => c.materiau === materiau);
+    if (stocke && stocke.article.trim()) return stocke;
+    const cand = candidatsPour(materiau);
+    const base = stocke ?? chantVide(materiau);
+    if (cand.length !== 1) return base;
+    const e = cand[0];
+    return {
+      ...base,
+      article: e.article,
+      libelle: base.libelle ?? `${e.fabricant} ${e.ref_panneau} — ${profilChant(materiau) ?? ""}`.trim(),
+    };
   }
 
   /** Modifie la fiche à l'écran, sans encore écrire dans la base. */
@@ -848,11 +877,60 @@ export default function DecoupePage({ supabase, projects }: Props) {
                               <td style={{ ...td, textAlign: "left" }}>
                                 <input
                                   value={l.article}
-                                  placeholder="ex. 1234567"
+                                  placeholder="introuvable au catalogue"
                                   onChange={(e) => majChant(l.materiau, { article: e.target.value })}
                                   onBlur={() => enregistrerChant(l.materiau)}
                                   style={{ ...input, minWidth: 150 }}
                                 />
+                                {(() => {
+                                  const cand = candidatsPour(l.materiau);
+                                  if (!cand.length)
+                                    return (
+                                      <div style={noteCell}>
+                                        décor absent du catalogue REHAU — à encoder une fois
+                                      </div>
+                                    );
+                                  const choisi = cand.find((c) => c.article === l.article);
+                                  const ep = epaisseurDe(l.materiau);
+                                  const voulue = ep === null ? null : largeurChant(ep);
+                                  const largeurOk =
+                                    !choisi || voulue === null
+                                      ? true
+                                      : choisi.largeurs.split(",").includes(String(voulue));
+                                  return (
+                                    <div style={noteCell}>
+                                      {cand.length > 1 && (
+                                        <select
+                                          value={l.article}
+                                          onChange={(e) => {
+                                            majChant(l.materiau, { article: e.target.value });
+                                            setTimeout(() => enregistrerChant(l.materiau), 0);
+                                          }}
+                                          style={{ ...input, minWidth: 150, fontSize: 12, padding: "4px 6px" }}
+                                        >
+                                          <option value="">— {cand.length} grainages —</option>
+                                          {cand.map((c) => (
+                                            <option key={c.article} value={c.article}>
+                                              {c.ref_panneau} · grain {c.grainage || "—"} · {c.laque}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      )}
+                                      {choisi && (
+                                        <span>
+                                          {choisi.fabricant} {choisi.ref_panneau} · REHAU{" "}
+                                          {choisi.decor_rehau}
+                                          {choisi.pro_stock ? " · stock" : " · sur commande"}
+                                        </span>
+                                      )}
+                                      {!largeurOk && (
+                                        <div style={{ color: "#b91c1c", fontWeight: 700 }}>
+                                          largeur {voulue} mm non proposée ({choisi?.largeurs} mm)
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })()}
                               </td>
                               <td style={{ ...td, textAlign: "left" }}>
                                 <input
@@ -1120,4 +1198,12 @@ const blocCommande: React.CSSProperties = {
   borderRadius: 12,
   background: "#f1f5f9",
   border: "1px solid #cbd5e1",
+};
+const noteCell: React.CSSProperties = {
+  marginTop: 4,
+  fontSize: 11,
+  fontWeight: 600,
+  color: "#475569",
+  maxWidth: 230,
+  whiteSpace: "normal",
 };

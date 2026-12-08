@@ -82,3 +82,29 @@ create table if not exists decoupe_chants (
 
 alter table decoupe_chants enable row level security;
 create policy "Allow all" on decoupe_chants for all using (true) with check (true);
+
+-- ── Catalogue REHAU : décor de panneau → bande de chant ──
+-- Alimenté par Documents\CLAUDE\_Outils\maj_catalogue_chants_rehau.py
+-- (moteur de recherche public designguide.rehau.com, Unilin + Egger).
+-- Le n° d'article dépend du décor et de l'épaisseur du chant ;
+-- « largeurs » liste les largeurs proposées pour cet article.
+create table if not exists chants_catalogue (
+  id bigserial primary key,
+  fabricant text not null,
+  ref_panneau text not null,
+  cle text not null,                 -- ref_panneau en majuscules sans séparateurs
+  decor_rehau text,
+  grainage text,
+  laque text,
+  matiere text,
+  ep_chant numeric not null,         -- 0.4 / 0.8 / 1.0 / 2.0 …
+  largeurs text not null default '', -- '19,23,25,28,33,35,43,54,64,104'
+  article text not null,
+  pro_stock boolean not null default false,
+  maj date not null default current_date,
+  unique (cle, ep_chant, article)
+);
+create index if not exists chants_catalogue_cle_idx on chants_catalogue (cle);
+
+alter table chants_catalogue enable row level security;
+create policy "Allow all" on chants_catalogue for all using (true) with check (true);

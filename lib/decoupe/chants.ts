@@ -37,6 +37,56 @@ export function profilChant(materiau: string): string | null {
   return e === null ? null : `${largeurChant(e)} × 0,8 mm`;
 }
 
+// ── Catalogue REHAU (table chants_catalogue) ───────────────────────
+// Correspondances décor de panneau → bande de chant, reprises du
+// « moteur de recherche de bandes de chant » REHAU (Unilin + Egger).
+// Le n° d'article dépend du décor et de l'épaisseur du chant ; la
+// largeur se choisit dans « largeurs ».
+
+export type EntreeCatalogue = {
+  cle: string;
+  fabricant: string;
+  ref_panneau: string;
+  decor_rehau: string | null;
+  grainage: string | null;
+  laque: string | null;
+  ep_chant: number;
+  largeurs: string;
+  article: string;
+  pro_stock: boolean;
+};
+
+/** Épaisseur de chant utilisée par l'atelier. */
+export const EP_CHANT = 0.8;
+
+const normalise = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, "");
+
+/**
+ * Clés de recherche à essayer pour un décor du bon, de la plus précise
+ * à la plus large : « 0H864 BST / 18 mm » → 0H864BST, puis 0H864.
+ */
+export function clesPossibles(materiau: string): string[] {
+  const sansEp = materiau.toUpperCase().replace(/\b\d{1,3}\s*MM\b/g, " ");
+  const mots = sansEp.match(/[A-Z0-9]+/g) ?? [];
+  const out: string[] = [];
+  for (let i = 0; i < mots.length; i++) {
+    for (const n of [2, 1]) {
+      const k = normalise(mots.slice(i, i + n).join(""));
+      if (k.length >= 4 && !out.includes(k)) out.push(k);
+    }
+  }
+  return out;
+}
+
+/** Entrées du catalogue qui correspondent à ce décor, les plus précises d'abord. */
+export function trouverArticles(materiau: string, catalogue: EntreeCatalogue[]): EntreeCatalogue[] {
+  for (const k of clesPossibles(materiau)) {
+    const hits = catalogue.filter((c) => c.cle === k);
+    if (hits.length) return hits;
+  }
+  return [];
+}
+
 /** Référence de chant associée à un décor de panneau. */
 export type ChantRef = {
   materiau: string;
