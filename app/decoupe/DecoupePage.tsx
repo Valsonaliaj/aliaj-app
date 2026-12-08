@@ -103,16 +103,34 @@ export default function DecoupePage({ supabase, projects }: Props) {
     materiau: "", long_mm: 0, larg_mm: 0, quantite: 1, rive_mm: 0, note: "", disponible: true,
   });
 
+  /**
+   * Catalogue REHAU complet. PostgREST plafonne une requête à 1 000 lignes,
+   * on le lit donc par tranches, sinon il manquerait des décors en silence.
+   */
+  async function chargerCatalogue(): Promise<EntreeCatalogue[]> {
+    const PAS = 1000;
+    const out: EntreeCatalogue[] = [];
+    for (let debut = 0; debut < 20000; debut += PAS) {
+      const { data, error } = await supabase
+        .from("chants_catalogue")
+        .select("cle, fabricant, ref_panneau, decor_rehau, grainage, laque, ep_chant, largeurs, article, pro_stock")
+        .eq("ep_chant", EP_CHANT)
+        .order("cle")
+        .range(debut, debut + PAS - 1);
+      if (error) return out;
+      out.push(...((data ?? []) as EntreeCatalogue[]));
+      if (!data || data.length < PAS) break;
+    }
+    return out;
+  }
+
   async function rechargerBase() {
     const [g, r, c, b, k] = await Promise.all([
       supabase.from("decoupe_glossaire").select("cle, terme_source, terme_fr, garder_tel_quel"),
       supabase.from("decoupe_reglages").select("*"),
       supabase.from("decoupe_chutes").select("*").eq("disponible", true).order("materiau"),
       supabase.from("decoupe_chants").select("materiau, article, libelle, rouleau_m, marge_pct"),
-      supabase
-        .from("chants_catalogue")
-        .select("cle, fabricant, ref_panneau, decor_rehau, grainage, laque, ep_chant, largeurs, article, pro_stock")
-        .eq("ep_chant", EP_CHANT),
+      chargerCatalogue(),
     ]);
     if (g.error || r.error || c.error) {
       setMessage(`Chargement : ${(g.error ?? r.error ?? c.error)!.message}`);
@@ -123,7 +141,7 @@ export default function DecoupePage({ supabase, projects }: Props) {
     setChutes((c.data ?? []) as Chute[]);
     // la table des chants est récente : si elle manque, on continue sans elle
     if (!b.error) setChants((b.data ?? []) as ChantRef[]);
-    if (!k.error) setCatalogue((k.data ?? []) as EntreeCatalogue[]);
+    if (k.length) setCatalogue(k);
   }
 
   useEffect(() => {
