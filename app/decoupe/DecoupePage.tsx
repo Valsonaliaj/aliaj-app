@@ -19,6 +19,11 @@ import { construireBon, nomDuBon } from "../../lib/decoupe/bon";
 import { optimiser, type Panneau, type Piece } from "../../lib/decoupe/optimiseur";
 import { construirePlan } from "../../lib/decoupe/plan";
 import { construireEtiquettes, piecesOrdonnees } from "../../lib/decoupe/etiquettes";
+import { ligneRecap, totaux, PRIX_COUPE_ML, type LigneRecap } from "../../lib/decoupe/recap";
+
+/** 35 -> "35,0" et 21.015 -> "21,02 €", à la belge. */
+const nb1 = (v: number) => v.toLocaleString("fr-BE", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const euro = (v: number) => v.toLocaleString("fr-BE", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " €";
 
 type Project = { id: number; project_number: string; client_name: string };
 
@@ -73,6 +78,7 @@ export default function DecoupePage({ supabase, projects }: Props) {
   const [reglages, setReglages] = useState<Reglage[]>([]);
   const [chutes, setChutes] = useState<Chute[]>([]);
   const [matiereActive, setMatiereActive] = useState("");
+  const [recap, setRecap] = useState<LigneRecap[] | null>(null);
   const [plan, setPlan] = useState<{ matiere: string; panneaux: Panneau[]; tous: Panneau[]; horsFormat: Piece[]; nbNeufs: number } | null>(null);
   const [nouvelleChute, setNouvelleChute] = useState<Chute>({
     materiau: "", long_mm: 0, larg_mm: 0, quantite: 1, rive_mm: 0, note: "", disponible: true,
@@ -341,6 +347,32 @@ export default function DecoupePage({ supabase, projects }: Props) {
     }
     return out;
   }
+
+  /** Panneaux, mètres de chant et mètres de coupe pour chaque matière du bon. */
+  function calculerRecap() {
+    if (!resultat) return;
+    setRecap(
+      resultat.groupes.map((g) => {
+        const r = reglagePour(g.matiere);
+        const pieces = piecesDe(g.matiere);
+        const res = optimiser(pieces, chutes.filter((c) => c.materiau === g.matiere), {
+          kerf: Number(r.kerf_mm),
+          uni: !r.veine,
+          panneauLong: Number(r.panneau_long_mm ?? 2800),
+          panneauLarg: Number(r.panneau_larg_mm ?? 2070),
+        });
+        return ligneRecap(g.matiere, pieces, res);
+      })
+    );
+  }
+
+  // recalcul automatique ; au-delà de 600 pièces on attend un clic pour ne pas
+  // figer la page pendant l'optimisation
+  useEffect(() => {
+    if (resultat && resultat.nbPieces <= 600) calculerRecap();
+    else setRecap(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resultat, chutes, reglages]);
 
   function lancerOptimisation(matiere: string) {
     const r = reglagePour(matiere);
@@ -613,6 +645,72 @@ export default function DecoupePage({ supabase, projects }: Props) {
               Des termes inconnus restent à définir.
             </div>
           )}
+
+          <div style={{ marginTop: 20 }}>
+            <div style={{ ...titre, marginBottom: 8 }}>Récapitulatif par décor</div>
+            {!recap ? (
+              <button onClick={calculerRecap} style={boutonSecondaire} disabled={occupe}>
+                Calculer le récapitulatif
+              </button>
+            ) : (
+              <>
+                <div style={{ overflowX: "auto" }}>
+                <table style={tableau}>
+                  <thead>
+                    <tr>
+                      <th style={{ ...th, textAlign: "left" }}>Décor</th>
+                      <th style={th}>Pièces</th>
+                      <th style={th}>Panneaux neufs</th>
+                      <th style={th}>Chutes</th>
+                      <th style={th}>Chant (m)</th>
+                      <th style={th}>Coupe (m)</th>
+                      <th style={th}>Coupe (€)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {recap.map((l) => (
+                      <tr key={l.materiau}>
+                        <td style={{ ...td, textAlign: "left", fontWeight: 700 }}>
+                          {l.materiau}
+                          {l.horsFormat > 0 && (
+                            <span style={{ color: "#b91c1c", fontWeight: 700 }}>
+                              {" "}· {l.horsFormat} hors format
+                            </span>
+                          )}
+                        </td>
+                        <td style={td}>{l.pieces}</td>
+                        <td style={{ ...td, fontWeight: 800 }}>{l.panneauxNeufs}</td>
+                        <td style={td}>{l.chutes || "—"}</td>
+                        <td style={td}>{nb1(l.chantM)}</td>
+                        <td style={td}>{nb1(l.coupeM)}</td>
+                        <td style={td}>{euro(l.cout)}</td>
+                      </tr>
+                    ))}
+                    {recap.length > 1 &&
+                      (() => {
+                        const t = totaux(recap);
+                        return (
+                          <tr>
+                            <td style={{ ...td, ...tdTotal, textAlign: "left" }}>TOTAL</td>
+                            <td style={{ ...td, ...tdTotal }}>{t.pieces}</td>
+                            <td style={{ ...td, ...tdTotal }}>{t.panneauxNeufs}</td>
+                            <td style={{ ...td, ...tdTotal }}>{t.chutes || "—"}</td>
+                            <td style={{ ...td, ...tdTotal }}>{nb1(t.chantM)}</td>
+                            <td style={{ ...td, ...tdTotal }}>{nb1(t.coupeM)}</td>
+                            <td style={{ ...td, ...tdTotal }}>{euro(t.cout)}</td>
+                          </tr>
+                        );
+                      })()}
+                  </tbody>
+                </table>
+                </div>
+                <div style={{ marginTop: 8, fontSize: 12, color: "#111827" }}>
+                  Chant compté sur les 4 côtés de chaque pièce. Coupe = trait de scie du plan
+                  (coupe de rive comprise), facturée {euro(PRIX_COUPE_ML)}/m.
+                </div>
+              </>
+            )}
+          </div>
         </div>
       )}
 
@@ -782,4 +880,31 @@ const bouton: React.CSSProperties = {
   cursor: "pointer",
 };
 const boutonSecondaire: React.CSSProperties = { ...bouton, background: "#475569" };
+const tableau: React.CSSProperties = {
+  borderCollapse: "collapse",
+  fontSize: 13,
+  color: "#111827",
+  minWidth: 620,
+};
+const th: React.CSSProperties = {
+  textAlign: "right",
+  padding: "6px 12px",
+  borderBottom: "2px solid #cbd5e1",
+  fontSize: 11,
+  fontWeight: 800,
+  textTransform: "uppercase",
+  letterSpacing: "0.04em",
+  whiteSpace: "nowrap",
+};
+const td: React.CSSProperties = {
+  textAlign: "right",
+  padding: "6px 12px",
+  borderBottom: "1px solid #e2e8f0",
+  whiteSpace: "nowrap",
+};
+const tdTotal: React.CSSProperties = {
+  fontWeight: 800,
+  borderTop: "2px solid #cbd5e1",
+  borderBottom: "none",
+};
 const boutonDesactive: React.CSSProperties = { ...bouton, background: "#cbd5e1", cursor: "not-allowed" };

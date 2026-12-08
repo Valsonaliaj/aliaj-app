@@ -32,7 +32,8 @@ export type DefPanneau = {
 
 export type Place = Piece & { x: number; y: number; w: number; h: number; tourne: boolean };
 
-export type Panneau = DefPanneau & { free: Rect[]; placed: Place[] };
+// `coupe` = longueur de trait de scie sur ce panneau, en mm (coupe de rive comprise)
+export type Panneau = DefPanneau & { free: Rect[]; placed: Place[]; coupe: number };
 
 type Rect = [number, number, number, number]; // x, y, largeur, hauteur
 
@@ -78,7 +79,12 @@ export function panneauNeuf(id: number, long: number, larg: number, uni: boolean
 }
 
 const zoneUtile = (p: DefPanneau): Rect => [p.trim, p.trim, p.w - 2 * p.trim, p.h - 2 * p.trim];
-const nouveau = (d: DefPanneau): Panneau => ({ ...d, free: [zoneUtile(d)], placed: [] });
+const nouveau = (d: DefPanneau): Panneau => ({
+  ...d,
+  free: [zoneUtile(d)],
+  placed: [],
+  coupe: d.trim ? 2 * (d.w + d.h) : 0,   // 4 coupes de rive
+});
 const surfaceUtilisee = (p: Panneau) => p.placed.reduce((s, pl) => s + pl.w * pl.h, 0);
 
 /** Encombrement dessiné d'une pièce L(fil) x W(travers) sur ce panneau. */
@@ -114,6 +120,11 @@ function poser(p: Panneau, idx: number, pw: number, ph: number, info: Piece & { 
   // guillotine : le trait de scie n'est réservé que s'il reste de la matière
   const droite: Rect = [x + pw + kerf, y, fw - pw - kerf, ph];
   const haut: Rect = [x, y + ph + kerf, fw, fh - ph - kerf];
+  // une coupe n'existe que s'il reste de la matiere de l'autre cote du trait :
+  // le trait horizontal fait toute la largeur du rectangle, le vertical la
+  // hauteur de la piece. Une piece qui affleure le bord ne coute pas de coupe.
+  if (haut[2] > 0 && haut[3] > 0) p.coupe += fw;
+  if (droite[2] > 0 && droite[3] > 0) p.coupe += ph;
   for (const r of [droite, haut]) if (r[2] > 0 && r[3] > 0) p.free.push(r);
 }
 
@@ -176,7 +187,7 @@ function reloger(panneaux: Panneau[], kerf: number): number {
     const candidats = panneaux.filter((p) => p.placed.length).sort((a, b) => surfaceUtilisee(a) - surfaceUtilisee(b));
     for (const src of candidats) {
       const autres = panneaux.filter((p) => p !== src);
-      const essai: Panneau[] = autres.map((p) => ({ ...p, free: p.free.map((r) => [...r] as Rect), placed: [...p.placed] }));
+      const essai: Panneau[] = autres.map((p) => ({ ...p, free: p.free.map((r) => [...r] as Rect), placed: [...p.placed], coupe: p.coupe }));
       let ok = true;
       for (const pl of src.placed) {
         let cible: { score: number[]; p: Panneau; idx: number; pw: number; ph: number; tourne: boolean } | null = null;
@@ -196,8 +207,8 @@ function reloger(panneaux: Panneau[], kerf: number): number {
       if (ok) {
         const parId = new Map(essai.map((p) => [p.id, p]));
         for (const p of panneaux) {
-          if (p === src) { p.free = [zoneUtile(p)]; p.placed = []; }
-          else { const t = parId.get(p.id)!; p.free = t.free; p.placed = t.placed; }
+          if (p === src) { p.free = [zoneUtile(p)]; p.placed = []; p.coupe = p.trim ? 2 * (p.w + p.h) : 0; }
+          else { const t = parId.get(p.id)!; p.free = t.free; p.placed = t.placed; p.coupe = t.coupe; }
         }
         libérées++;
         change = true;
