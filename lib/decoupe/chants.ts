@@ -11,6 +11,32 @@
 /** Page du portail REHAU où se dépose le fichier de commande. */
 export const URL_PANIER_REHAU = "https://portal.rehau.com/rehaucp-be/fr/cart#t=upload";
 
+// ── Profil de chant imposé par l'épaisseur du panneau ──────────────
+// Règle atelier : panneau 18 mm → chant 23 × 0,8 mm
+//                 panneau 36 mm → chant 43 × 0,8 mm
+// Pour les autres épaisseurs on prend la première largeur REHAU qui
+// dépasse le chant de panneau d'au moins 4 mm, toujours en 0,8 mm.
+const PROFIL_IMPOSE: Record<number, number> = { 18: 23, 36: 43 };
+const LARGEURS_REHAU = [19, 22, 23, 25, 28, 33, 35, 43, 54, 64, 70, 104];
+
+/** Épaisseur lue dans le nom du décor : « 0H397-BST 18mm » → 18. */
+export function epaisseurDe(materiau: string): number | null {
+  const m = materiau.match(/(\d{1,3})\s*mm/i);
+  return m ? parseInt(m[1], 10) : null;
+}
+
+/** Largeur de chant à commander pour cette épaisseur de panneau, en mm. */
+export function largeurChant(epaisseur: number): number {
+  if (PROFIL_IMPOSE[epaisseur]) return PROFIL_IMPOSE[epaisseur];
+  return LARGEURS_REHAU.find((l) => l >= epaisseur + 4) ?? LARGEURS_REHAU[LARGEURS_REHAU.length - 1];
+}
+
+/** Profil affichable, ex. « 23 × 0,8 mm ». Null si l'épaisseur est illisible. */
+export function profilChant(materiau: string): string | null {
+  const e = epaisseurDe(materiau);
+  return e === null ? null : `${largeurChant(e)} × 0,8 mm`;
+}
+
 /** Référence de chant associée à un décor de panneau. */
 export type ChantRef = {
   materiau: string;

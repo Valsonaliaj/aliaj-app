@@ -25,6 +25,7 @@ import {
   csvRehau,
   ligneCommande,
   MARGE_DEFAUT,
+  profilChant,
   URL_PANIER_REHAU,
   type ChantRef,
 } from "../../lib/decoupe/chants";
@@ -804,13 +805,15 @@ export default function DecoupePage({ supabase, projects }: Props) {
                     <div style={{ fontSize: 12, color: "#334155", marginBottom: 12 }}>
                       Encodez une fois le n° d&apos;article REHAU de chaque décor : il est retenu
                       pour tous les prochains bons. Le CSV produit est le format attendu par
-                      « Commander / mon panier → Télécharger la commande ».
+                      « Commander / mon panier → Télécharger la commande ». Profil déduit de
+                      l&apos;épaisseur du panneau : 18 mm → 23 × 0,8 mm, 36 mm → 43 × 0,8 mm.
                     </div>
                     <div style={{ overflowX: "auto" }}>
-                      <table style={{ ...tableau, minWidth: 880 }}>
+                      <table style={{ ...tableau, minWidth: 980 }}>
                         <thead>
                           <tr>
                             <th style={{ ...th, textAlign: "left" }}>Décor</th>
+                            <th style={{ ...th, textAlign: "left" }}>Profil</th>
                             <th style={th}>Chant net (m)</th>
                             <th style={th}>Marge %</th>
                             <th style={th}>À commander (m)</th>
@@ -824,6 +827,9 @@ export default function DecoupePage({ supabase, projects }: Props) {
                           {lignesChant.map((l) => (
                             <tr key={l.materiau}>
                               <td style={{ ...td, textAlign: "left", fontWeight: 700 }}>{l.materiau}</td>
+                              <td style={{ ...td, textAlign: "left", whiteSpace: "nowrap" }}>
+                                {profilChant(l.materiau) ?? "—"}
+                              </td>
                               <td style={td}>{nb1(l.metresNets)}</td>
                               <td style={td}>
                                 <input
@@ -851,7 +857,7 @@ export default function DecoupePage({ supabase, projects }: Props) {
                               <td style={{ ...td, textAlign: "left" }}>
                                 <input
                                   value={l.libelle ?? ""}
-                                  placeholder="ABS 23 × 1 mm"
+                                  placeholder={`ABS ${profilChant(l.materiau) ?? ""}`.trim()}
                                   onChange={(e) =>
                                     majChant(l.materiau, { libelle: e.target.value || null })
                                   }
