@@ -66,3 +66,19 @@ create policy "Allow all" on decoupe_glossaire for all using (true) with check (
 create policy "Allow all" on decoupe_reglages  for all using (true) with check (true);
 create policy "Allow all" on decoupe_chutes    for all using (true) with check (true);
 create policy "Allow all" on decoupe_runs      for all using (true) with check (true);
+
+-- ── Références de bandes de chant REHAU, par décor de panneau ──
+-- Sert au bouton « Commander les chants » : il produit le CSV
+-- « n° article;quantité » attendu par le portail client REHAU.
+create table if not exists decoupe_chants (
+  id bigserial primary key,
+  materiau text not null unique,     -- décor du panneau, ex. '0H397-BST 18mm'
+  article text not null default '',  -- n° d'article REHAU
+  libelle text,                      -- ex. 'ABS 23 x 1 mm'
+  rouleau_m numeric,                 -- longueur d'un rouleau ; vide = commande au mètre
+  marge_pct numeric not null default 10,
+  created_at timestamptz not null default now()
+);
+
+alter table decoupe_chants enable row level security;
+create policy "Allow all" on decoupe_chants for all using (true) with check (true);

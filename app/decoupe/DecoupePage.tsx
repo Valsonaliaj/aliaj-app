@@ -20,6 +20,14 @@ import { optimiser, type Panneau, type Piece } from "../../lib/decoupe/optimiseu
 import { construirePlan } from "../../lib/decoupe/plan";
 import { construireEtiquettes, piecesOrdonnees } from "../../lib/decoupe/etiquettes";
 import { ligneRecap, totaux, PRIX_COUPE_ML, type LigneRecap } from "../../lib/decoupe/recap";
+import {
+  chantVide,
+  csvRehau,
+  ligneCommande,
+  MARGE_DEFAUT,
+  URL_PANIER_REHAU,
+  type ChantRef,
+} from "../../lib/decoupe/chants";
 
 /** 35 -> "35,0" et 21.015 -> "21,02 €", à la belge. */
 const nb1 = (v: number) => v.toLocaleString("fr-BE", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
@@ -79,16 +87,21 @@ export default function DecoupePage({ supabase, projects }: Props) {
   const [chutes, setChutes] = useState<Chute[]>([]);
   const [matiereActive, setMatiereActive] = useState("");
   const [recap, setRecap] = useState<LigneRecap[] | null>(null);
+
+  // Commande des chants chez REHAU
+  const [chants, setChants] = useState<ChantRef[]>([]);
+  const [commandeOuverte, setCommandeOuverte] = useState(false);
   const [plan, setPlan] = useState<{ matiere: string; panneaux: Panneau[]; tous: Panneau[]; horsFormat: Piece[]; nbNeufs: number } | null>(null);
   const [nouvelleChute, setNouvelleChute] = useState<Chute>({
     materiau: "", long_mm: 0, larg_mm: 0, quantite: 1, rive_mm: 0, note: "", disponible: true,
   });
 
   async function rechargerBase() {
-    const [g, r, c] = await Promise.all([
+    const [g, r, c, b] = await Promise.all([
       supabase.from("decoupe_glossaire").select("cle, terme_source, terme_fr, garder_tel_quel"),
       supabase.from("decoupe_reglages").select("*"),
       supabase.from("decoupe_chutes").select("*").eq("disponible", true).order("materiau"),
+      supabase.from("decoupe_chants").select("materiau, article, libelle, rouleau_m, marge_pct"),
     ]);
     if (g.error || r.error || c.error) {
       setMessage(`Chargement : ${(g.error ?? r.error ?? c.error)!.message}`);
@@ -97,6 +110,8 @@ export default function DecoupePage({ supabase, projects }: Props) {
     setGlossaire(new Map((g.data ?? []).map((t) => [t.cle, t as TermeGlossaire])));
     setReglages((r.data ?? []) as Reglage[]);
     setChutes((c.data ?? []) as Chute[]);
+    // la table des chants est récente : si elle manque, on continue sans elle
+    if (!b.error) setChants((b.data ?? []) as ChantRef[]);
   }
 
   useEffect(() => {
@@ -374,6 +389,69 @@ export default function DecoupePage({ supabase, projects }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resultat, chutes, reglages]);
 
+  // ── Commande des chants chez REHAU ──────────────────────────────
+  /** Référence de chant enregistrée pour un décor, ou une fiche vierge. */
+  function chantPour(materiau: string): ChantRef {
+    return chants.find((c) => c.materiau === materiau) ?? chantVide(materiau);
+  }
+
+  /** Modifie la fiche à l'écran, sans encore écrire dans la base. */
+  function majChant(materiau: string, champs: Partial<ChantRef>) {
+    setChants((prev) => {
+      const i = prev.findIndex((c) => c.materiau === materiau);
+      if (i === -1) return [...prev, { ...chantVide(materiau), ...champs }];
+      const out = [...prev];
+      out[i] = { ...out[i], ...champs };
+      return out;
+    });
+  }
+
+  /** Mémorise la référence pour ce décor : on ne la ressaisit plus jamais. */
+  async function enregistrerChant(materiau: string) {
+    const c = chantPour(materiau);
+    // rien d'utile à mémoriser tant que la fiche est vide
+    if (!c.article.trim() && !c.libelle && !c.rouleau_m && c.marge_pct === MARGE_DEFAUT) return;
+    const { error } = await supabase
+      .from("decoupe_chants")
+      .upsert(
+        {
+          materiau,
+          article: c.article.trim(),
+          libelle: c.libelle,
+          rouleau_m: c.rouleau_m,
+          marge_pct: c.marge_pct,
+        },
+        { onConflict: "materiau" }
+      );
+    setMessage(error ? `Chants : ${error.message}` : `Référence de chant enregistrée pour ${materiau}.`);
+  }
+
+  /** Ce qu'il y a à commander, décor par décor. */
+  const lignesChant = useMemo(
+    () => (recap ?? []).map((l) => ligneCommande(l.materiau, l.chantM, chantPour(l.materiau))),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [recap, chants]
+  );
+
+  /** Fichier « n° article;quantité » à déposer sur le portail REHAU. */
+  function sortirCsvChants() {
+    const manquants = lignesChant.filter((l) => !l.article).map((l) => l.materiau);
+    const csv = csvRehau(lignesChant);
+    if (csv.trim() === "") {
+      setMessage("Aucun n° d'article REHAU encodé : rien à commander.");
+      return;
+    }
+    telecharger(
+      new Blob([csv], { type: "text/csv;charset=utf-8" }),
+      `${reference || "CHANTS"} - CHANTS REHAU.csv`
+    );
+    setMessage(
+      manquants.length
+        ? `CSV généré — sans ${manquants.join(", ")} (pas de n° d'article).`
+        : "CSV de commande REHAU généré."
+    );
+  }
+
   function lancerOptimisation(matiere: string) {
     const r = reglagePour(matiere);
     const dispo = chutes.filter((c) => c.materiau === matiere);
@@ -647,7 +725,18 @@ export default function DecoupePage({ supabase, projects }: Props) {
           )}
 
           <div style={{ marginTop: 20 }}>
-            <div style={{ ...titre, marginBottom: 8 }}>Récapitulatif par décor</div>
+            <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 8 }}>
+              <div style={{ ...titre, marginBottom: 0 }}>Récapitulatif par décor</div>
+              {recap && recap.length > 0 && (
+                <button
+                  onClick={() => setCommandeOuverte((v) => !v)}
+                  style={boutonRehau}
+                  title="Préparer le fichier de commande des bandes de chant pour le portail REHAU"
+                >
+                  {commandeOuverte ? "Masquer la commande de chants" : "Commander les chants"}
+                </button>
+              )}
+            </div>
             {!recap ? (
               <button onClick={calculerRecap} style={boutonSecondaire} disabled={occupe}>
                 Calculer le récapitulatif
@@ -708,6 +797,111 @@ export default function DecoupePage({ supabase, projects }: Props) {
                   Chant compté sur les 4 côtés de chaque pièce. Coupe = trait de scie du plan
                   (coupe de rive comprise), facturée {euro(PRIX_COUPE_ML)}/m.
                 </div>
+
+                {commandeOuverte && (
+                  <div style={blocCommande}>
+                    <div style={{ ...titre, marginBottom: 4 }}>Commande des chants — REHAU</div>
+                    <div style={{ fontSize: 12, color: "#334155", marginBottom: 12 }}>
+                      Encodez une fois le n° d&apos;article REHAU de chaque décor : il est retenu
+                      pour tous les prochains bons. Le CSV produit est le format attendu par
+                      « Commander / mon panier → Télécharger la commande ».
+                    </div>
+                    <div style={{ overflowX: "auto" }}>
+                      <table style={{ ...tableau, minWidth: 880 }}>
+                        <thead>
+                          <tr>
+                            <th style={{ ...th, textAlign: "left" }}>Décor</th>
+                            <th style={th}>Chant net (m)</th>
+                            <th style={th}>Marge %</th>
+                            <th style={th}>À commander (m)</th>
+                            <th style={{ ...th, textAlign: "left" }}>N° article REHAU</th>
+                            <th style={{ ...th, textAlign: "left" }}>Libellé</th>
+                            <th style={th}>Rouleau (m)</th>
+                            <th style={th}>Quantité</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {lignesChant.map((l) => (
+                            <tr key={l.materiau}>
+                              <td style={{ ...td, textAlign: "left", fontWeight: 700 }}>{l.materiau}</td>
+                              <td style={td}>{nb1(l.metresNets)}</td>
+                              <td style={td}>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step={5}
+                                  value={l.marge_pct}
+                                  onChange={(e) =>
+                                    majChant(l.materiau, { marge_pct: Number(e.target.value) || 0 })
+                                  }
+                                  onBlur={() => enregistrerChant(l.materiau)}
+                                  style={{ ...input, minWidth: 70, textAlign: "right" }}
+                                />
+                              </td>
+                              <td style={{ ...td, fontWeight: 800 }}>{nb1(l.metresAvecMarge)}</td>
+                              <td style={{ ...td, textAlign: "left" }}>
+                                <input
+                                  value={l.article}
+                                  placeholder="ex. 1234567"
+                                  onChange={(e) => majChant(l.materiau, { article: e.target.value })}
+                                  onBlur={() => enregistrerChant(l.materiau)}
+                                  style={{ ...input, minWidth: 150 }}
+                                />
+                              </td>
+                              <td style={{ ...td, textAlign: "left" }}>
+                                <input
+                                  value={l.libelle ?? ""}
+                                  placeholder="ABS 23 × 1 mm"
+                                  onChange={(e) =>
+                                    majChant(l.materiau, { libelle: e.target.value || null })
+                                  }
+                                  onBlur={() => enregistrerChant(l.materiau)}
+                                  style={{ ...input, minWidth: 150 }}
+                                />
+                              </td>
+                              <td style={td}>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  placeholder="au m"
+                                  value={l.rouleau_m ?? ""}
+                                  onChange={(e) =>
+                                    majChant(l.materiau, {
+                                      rouleau_m: e.target.value === "" ? null : Number(e.target.value),
+                                    })
+                                  }
+                                  onBlur={() => enregistrerChant(l.materiau)}
+                                  style={{ ...input, minWidth: 90, textAlign: "right" }}
+                                />
+                              </td>
+                              <td style={{ ...td, fontWeight: 800 }}>
+                                {l.quantite} {l.unite === "rouleau" ? (l.quantite > 1 ? "rouleaux" : "rouleau") : "m"}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    <div style={{ display: "flex", gap: 10, marginTop: 14, flexWrap: "wrap" }}>
+                      <button onClick={sortirCsvChants} style={boutonRehau}>
+                        Télécharger le CSV de commande
+                      </button>
+                      <a
+                        href={URL_PANIER_REHAU}
+                        target="_blank"
+                        rel="noreferrer"
+                        style={{ ...boutonSecondaire, textDecoration: "none", display: "inline-block" }}
+                      >
+                        Ouvrir le panier REHAU ↗
+                      </a>
+                    </div>
+                    <div style={{ marginTop: 8, fontSize: 12, color: "#334155" }}>
+                      Sur le portail : <b>Commander / mon panier</b> → <b>Télécharger la commande</b>{" "}
+                      → format <b>Fichier CSV</b> → déposez le fichier → <b>Démarrer téléchargement</b>.
+                      Rien n&apos;est commandé tant que vous ne validez pas le panier chez REHAU.
+                    </div>
+                  </div>
+                )}
               </>
             )}
           </div>
@@ -908,3 +1102,16 @@ const tdTotal: React.CSSProperties = {
   borderBottom: "none",
 };
 const boutonDesactive: React.CSSProperties = { ...bouton, background: "#cbd5e1", cursor: "not-allowed" };
+const boutonRehau: React.CSSProperties = {
+  ...bouton,
+  background: "#0c8f6f",
+  padding: "8px 14px",
+  fontSize: 13,
+};
+const blocCommande: React.CSSProperties = {
+  marginTop: 18,
+  padding: 16,
+  borderRadius: 12,
+  background: "#f1f5f9",
+  border: "1px solid #cbd5e1",
+};
