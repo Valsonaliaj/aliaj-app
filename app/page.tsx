@@ -29,6 +29,8 @@ type Project = {
   installation_date: string | null;
   completed_at: string | null;
   notes: string | null;
+  completed_by?: string | null;
+  completion_seen?: boolean | null;
 };
 
 type ProjectFile = {
@@ -499,13 +501,15 @@ function getCalendarSubText(event: UnifiedCalendarEvent) {
 }
 
 function getNextProjectNumber(projects: Project[]) {
-  const START_NUMBER = 24;
-  const YEAR = 2026;
+  // Depuis 2027 : numérotation repartie de 1 à chaque année (2027-1, 2027-2…).
+  // Les nouveaux projets sont toujours en 2027 au minimum, même si on les crée fin 2026.
+  const YEAR = Math.max(new Date().getFullYear(), 2027);
+  const START_NUMBER = 1;
 
   const usedNumbers = new Set(
     projects
       .map((project) => {
-        const match = project.project_number.match(/^2026-(\d+)$/);
+        const match = project.project_number.match(new RegExp(`^${YEAR}-(\\d+)$`));
         return match ? Number(match[1]) : null;
       })
       .filter((value): value is number => value !== null)
@@ -915,7 +919,7 @@ useEffect(() => {
     if (purchasesData) setPurchases(purchasesData as PurchaseItem[]);
   };
 
-  const interval = window.setInterval(refreshData, 60000);
+  const interval = window.setInterval(refreshData, 20000);
 
   return () => window.clearInterval(interval);
 }, [
@@ -1148,8 +1152,13 @@ useEffect(() => {
 
     if (newStatus === "Terminé") {
       updateData.completed_at = new Date().toISOString().split("T")[0];
+      // Notification au bureau quand c'est l'atelier qui termine
+      updateData.completed_by = role;
+      updateData.completion_seen = role === "bureau";
     } else {
       updateData.completed_at = null;
+      updateData.completed_by = null;
+      updateData.completion_seen = true;
     }
 
     const { error } = await supabase
@@ -1163,7 +1172,11 @@ useEffect(() => {
       return;
     }
 
-    await addHistory(project.id, "Statut modifié", `${oldStatus} → ${newStatus}`);
+    await addHistory(
+      project.id,
+      "Statut modifié",
+      `${oldStatus} → ${newStatus}${newStatus === "Terminé" ? ` (par ${role})` : ""}`
+    );
     await fetchProjects();
     await fetchHistory(project.id);
   };
@@ -1173,6 +1186,97 @@ useEffect(() => {
       project.status === "Terminé" ? "En fabrication" : "Terminé";
     await setProjectStatus(project, newStatus);
   };
+
+  // Projets que l'atelier vient de terminer et que le bureau n'a pas encore vus
+  const pendingCompletions = useMemo(() => {
+    return projects.filter(
+      (p) => p.status === "Terminé" && p.completion_seen === false
+    );
+  }, [projects]);
+
+  const markCompletionSeen = async (project: Project) => {
+    setProjects((prev) =>
+      prev.map((p) => (p.id === project.id ? { ...p, completion_seen: true } : p))
+    );
+    const { error } = await supabase
+      .from("projects")
+      .update({ completion_seen: true })
+      .eq("id", project.id);
+    if (error) console.error(error.message);
+  };
+
+  const markAllCompletionsSeen = async () => {
+    const ids = pendingCompletions.map((p) => p.id);
+    if (ids.length === 0) return;
+    setProjects((prev) =>
+      prev.map((p) => (ids.includes(p.id) ? { ...p, completion_seen: true } : p))
+    );
+    const { error } = await supabase
+      .from("projects")
+      .update({ completion_seen: true })
+      .in("id", ids);
+    if (error) console.error(error.message);
+  };
+
+  const openCompletedProject = async (project: Project) => {
+    setActiveTab("projects");
+    setShowCompletedProjects(true);
+    setSelectedProject(project);
+    await markCompletionSeen(project);
+  };
+
+  // Alerte (son + notification du navigateur) à chaque nouveau projet terminé par l'atelier
+  const notifiedCompletionsRef = useRef<Set<number>>(new Set());
+  useEffect(() => {
+    if (role !== "bureau") return;
+    const fresh = pendingCompletions.filter(
+      (p) => !notifiedCompletionsRef.current.has(p.id)
+    );
+    if (fresh.length === 0) return;
+    fresh.forEach((p) => notifiedCompletionsRef.current.add(p.id));
+
+    try {
+      const AudioCtx =
+        window.AudioContext || (window as any).webkitAudioContext;
+      if (AudioCtx) {
+        const ctx = new AudioCtx();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.value = 880;
+        gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.25, ctx.currentTime + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.6);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.65);
+      }
+    } catch {
+      // le navigateur peut bloquer le son tant qu'on n'a pas cliqué dans la page
+    }
+
+    try {
+      if ("Notification" in window && Notification.permission === "granted") {
+        fresh.forEach((p) => {
+          new Notification("Projet terminé par l'atelier", {
+            body: `${p.project_number} - ${p.client_name}`,
+          });
+        });
+      }
+    } catch {
+      // ignoré
+    }
+  }, [pendingCompletions, role]);
+
+  // Demande l'autorisation des notifications navigateur (une seule fois, côté bureau)
+  useEffect(() => {
+    if (role !== "bureau") return;
+    if (typeof window === "undefined" || !("Notification" in window)) return;
+    if (Notification.permission === "default") {
+      Notification.requestPermission().catch(() => {});
+    }
+  }, [role]);
 
   const openCreateProject = () => {
     setEditingProjectId(null);
@@ -4165,6 +4269,107 @@ useEffect(() => {
         </aside>
 
         <section style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, overflow: isMobile ? "visible" : "hidden" }}>
+          {/* Bannière : projets terminés par l'atelier (bureau uniquement) */}
+          {role === "bureau" && pendingCompletions.length > 0 && (
+            <div
+              style={{
+                background: "#dcfce7",
+                borderBottom: "2px solid #16a34a",
+                padding: isMobile ? "10px 14px" : "12px 28px",
+                display: "grid",
+                gap: 8,
+                flexShrink: 0,
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 12,
+                  flexWrap: "wrap",
+                }}
+              >
+                <div style={{ fontWeight: 900, color: "#166534", fontSize: 14 }}>
+                  ✅ L'atelier vient de terminer {pendingCompletions.length}{" "}
+                  projet{pendingCompletions.length > 1 ? "s" : ""}
+                </div>
+                {pendingCompletions.length > 1 && (
+                  <button
+                    onClick={markAllCompletionsSeen}
+                    style={{
+                      background: "transparent",
+                      border: "none",
+                      color: "#166534",
+                      fontWeight: 800,
+                      fontSize: 12,
+                      cursor: "pointer",
+                      textDecoration: "underline",
+                    }}
+                  >
+                    Tout marquer comme vu
+                  </button>
+                )}
+              </div>
+
+              {pendingCompletions.map((p) => (
+                <div
+                  key={p.id}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 10,
+                    flexWrap: "wrap",
+                    background: "white",
+                    borderRadius: 10,
+                    padding: "8px 12px",
+                  }}
+                >
+                  <div style={{ fontWeight: 800, color: TEXT_DARK, fontSize: 14 }}>
+                    {p.project_number} - {p.client_name}
+                    <span style={{ fontWeight: 600, color: TEXT_LIGHT }}>
+                      {" "}
+                      · {p.project_type}
+                    </span>
+                  </div>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <button
+                      onClick={() => openCompletedProject(p)}
+                      style={{
+                        background: "#16a34a",
+                        color: "white",
+                        border: "none",
+                        borderRadius: 8,
+                        padding: "7px 14px",
+                        fontWeight: 800,
+                        fontSize: 13,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Ouvrir
+                    </button>
+                    <button
+                      onClick={() => markCompletionSeen(p)}
+                      style={{
+                        background: "white",
+                        color: "#166534",
+                        border: "1px solid #16a34a",
+                        borderRadius: 8,
+                        padding: "7px 14px",
+                        fontWeight: 800,
+                        fontSize: 13,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Vu
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
           {/* Top header bar */}
           <div style={{
             background: activeTab === "projects"
